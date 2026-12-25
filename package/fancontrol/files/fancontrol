@@ -1,0 +1,535 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# fancontrol - configurable temperature controlled PWM fan daemon.
+# Drives the generic pwm-fan hwmon device ("pwmfan") with a four level
+# off/low/medium/high curve, hysteresis, manual override and sensor fail-safe.
+#
+# Hardware notes (NewBeePi A7 / RK3576, pwm-rockchip-v4 + pwm-fan):
+#   * pwm1_enable=1 (pwm_disable_reg_enable) lets the pwm-fan driver switch the
+#     PWM channel OFF when pwm1 is written with 0.  The RK3576 PWMv4 driver
+#     keeps the pin driven to whatever level it last had when the output is
+#     disabled, and pwm-fan probes with pwm1=255 (pin high), so a disabled
+#     channel leaves the fan seeing a constant high level => FULL SPEED.
+#   * Therefore the daemon keeps the channel enabled (pwm1_enable=2) and never
+#     relies on "0 = off".  The "off" state uses the configurable pwm_off duty
+#     (default 1, i.e. ~0.4% duty), which stops the fan on this board.
+
+CONFIG_NAME="fancontrol"
+SECTION_NAME="main"
+HWMON_ROOT="${FANCONTROL_HWMON_ROOT:-/sys/class/hwmon}"
+THERMAL_ROOT="${FANCONTROL_THERMAL_ROOT:-/sys/class/thermal}"
+STATE_FILE="${FANCONTROL_STATUS_FILE:-/var/run/fancontrol.status.json}"
+
+json_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+valid_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	return 0
+}
+
+in_range() {
+	valid_uint "$1" || return 1
+	[ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+load_config() {
+	CFG_ENABLED=1
+	CFG_MODE=auto
+	CFG_MANUAL_LEVEL=off
+	CFG_ZONE=auto
+	CFG_TEMP_LOW=45
+	CFG_TEMP_MED=52
+	CFG_TEMP_HIGH=60
+	CFG_HYST=3
+	CFG_PWM_LOW=100
+	CFG_PWM_MED=170
+	CFG_PWM_HIGH=255
+	CFG_PWM_OFF=1
+	CFG_PWM_ENABLE=2
+	CFG_WRITE_RETRIES=3
+	CFG_INVERT=0
+	CFG_INTERVAL=2
+
+	local line key val
+	while IFS= read -r line; do
+		case "$line" in
+			fancontrol.main.*=*) ;;
+			*) continue ;;
+		esac
+		key=${line%%=*}
+		key=${key#fancontrol.main.}
+		val=${line#*=}
+		val=${val#\'}
+		val=${val%\'}
+		case "$key" in
+			enabled) CFG_ENABLED=$val ;;
+			mode) CFG_MODE=$val ;;
+			manual_level) CFG_MANUAL_LEVEL=$val ;;
+			zone) CFG_ZONE=$val ;;
+			temp_low) CFG_TEMP_LOW=$val ;;
+			temp_med) CFG_TEMP_MED=$val ;;
+			temp_high) CFG_TEMP_HIGH=$val ;;
+			hysteresis) CFG_HYST=$val ;;
+			pwm_low) CFG_PWM_LOW=$val ;;
+			pwm_med) CFG_PWM_MED=$val ;;
+			pwm_high) CFG_PWM_HIGH=$val ;;
+			pwm_off) CFG_PWM_OFF=$val ;;
+			pwm_enable) CFG_PWM_ENABLE=$val ;;
+			write_retries) CFG_WRITE_RETRIES=$val ;;
+			invert) CFG_INVERT=$val ;;
+			interval) CFG_INTERVAL=$val ;;
+		esac
+	done <<EOF
+$(uci -q show "$CONFIG_NAME" 2>/dev/null)
+EOF
+
+	case "$CFG_ENABLED" in 0|1) ;; *) CFG_ENABLED=1 ;; esac
+	case "$CFG_MODE" in auto|manual) ;; *) CFG_MODE=auto ;; esac
+	case "$CFG_MANUAL_LEVEL" in off|low|medium|high) ;; *) CFG_MANUAL_LEVEL=off ;; esac
+	case "$CFG_INVERT" in 0|1) ;; *) CFG_INVERT=0 ;; esac
+	[ -n "$CFG_ZONE" ] || CFG_ZONE=auto
+
+	in_range "$CFG_TEMP_LOW" 0 120 || CFG_TEMP_LOW=45
+	in_range "$CFG_TEMP_MED" 0 120 || CFG_TEMP_MED=52
+	in_range "$CFG_TEMP_HIGH" 0 120 || CFG_TEMP_HIGH=60
+	if [ "$CFG_TEMP_LOW" -ge "$CFG_TEMP_MED" ] || [ "$CFG_TEMP_MED" -ge "$CFG_TEMP_HIGH" ]; then
+		CFG_TEMP_LOW=45
+		CFG_TEMP_MED=52
+		CFG_TEMP_HIGH=60
+	fi
+
+	in_range "$CFG_HYST" 0 20 || CFG_HYST=3
+	in_range "$CFG_INTERVAL" 1 60 || CFG_INTERVAL=2
+	in_range "$CFG_PWM_LOW" 1 255 || CFG_PWM_LOW=100
+	in_range "$CFG_PWM_MED" 1 255 || CFG_PWM_MED=170
+	in_range "$CFG_PWM_HIGH" 1 255 || CFG_PWM_HIGH=255
+	if [ "$CFG_PWM_LOW" -gt "$CFG_PWM_MED" ] || [ "$CFG_PWM_MED" -gt "$CFG_PWM_HIGH" ]; then
+		CFG_PWM_LOW=100
+		CFG_PWM_MED=170
+		CFG_PWM_HIGH=255
+	fi
+
+	in_range "$CFG_PWM_OFF" 0 255 || CFG_PWM_OFF=1
+	in_range "$CFG_PWM_ENABLE" 0 3 || CFG_PWM_ENABLE=2
+	in_range "$CFG_WRITE_RETRIES" 1 5 || CFG_WRITE_RETRIES=3
+	# "off" must never be faster than the lowest running level
+	if [ "$CFG_PWM_OFF" -gt "$CFG_PWM_LOW" ]; then
+		CFG_PWM_OFF=$CFG_PWM_LOW
+	fi
+}
+
+find_pwm() {
+	PWM_PATH=""
+	PWM_ENABLE_PATH=""
+	local h name
+	for h in "$HWMON_ROOT"/hwmon*; do
+		[ -d "$h" ] || continue
+		[ -r "$h/name" ] || continue
+		name=$(cat "$h/name" 2>/dev/null)
+		[ "$name" = "pwmfan" ] || continue
+		[ -e "$h/pwm1" ] || continue
+		PWM_PATH="$h/pwm1"
+		if [ -e "$h/pwm1_enable" ]; then
+			PWM_ENABLE_PATH="$h/pwm1_enable"
+		fi
+		return 0
+	done
+	return 1
+}
+
+# write_pwm_value <path> <value>
+# Writes a value to a hwmon attribute and verifies the readback.  Two quirks
+# are handled here:
+#  * the pwm-fan/PWMv4 stack sometimes rejects the first write after the channel
+#    was switched on/off, so retry a few times;
+#  * the RK3576 PWMv4 driver may return an error from pwm_apply even though the
+#    new duty was already committed to the hardware (e.g. when the exclusive
+#    clock/mfpwm acquire fails afterwards).  Therefore the readback is always
+#    checked, even when the write itself reported an error.
+write_pwm_value() {
+	local path="$1" val="$2" attempt=1 rb
+	while [ "$attempt" -le "$CFG_WRITE_RETRIES" ]; do
+		printf '%s\n' "$val" > "$path" 2>/dev/null
+		rb=$(cat "$path" 2>/dev/null)
+		if [ "$rb" = "$val" ]; then
+			return 0
+		fi
+		attempt=$((attempt + 1))
+		if [ "$attempt" -le "$CFG_WRITE_RETRIES" ]; then
+			sleep 1
+		fi
+	done
+	return 1
+}
+
+read_temp_file() {
+	local t
+	[ -r "$1" ] || return 1
+	t=$(cat "$1" 2>/dev/null) || return 1
+	case "$t" in
+		''|'-'|*[!0-9-]*|*-*-*) return 1 ;;
+	esac
+	[ "$t" -ge -40000 ] 2>/dev/null || return 1
+	[ "$t" -le 150000 ] 2>/dev/null || return 1
+	printf '%s' "$t"
+}
+
+read_temperature() {
+	TEMP_MC=""
+	ZONE_USED=""
+	ZONE_TYPE=""
+	TEMP_ERR=""
+	local z t best="" best_z="" best_type=""
+
+	if [ "$CFG_ZONE" = "auto" ]; then
+		for z in "$THERMAL_ROOT"/thermal_zone*; do
+			[ -d "$z" ] || continue
+			t=$(read_temp_file "$z/temp") || continue
+			if [ -z "$best" ] || [ "$t" -gt "$best" ]; then
+				best=$t
+				best_z=$z
+				best_type=$(cat "$z/type" 2>/dev/null)
+			fi
+		done
+		if [ -z "$best" ]; then
+			TEMP_ERR="no readable thermal zone"
+			return 1
+		fi
+		TEMP_MC=$best
+		ZONE_USED=$best_z
+		ZONE_TYPE=$best_type
+		return 0
+	fi
+
+	case "$CFG_ZONE" in
+		"$THERMAL_ROOT"/thermal_zone*) ;;
+		*) TEMP_ERR="invalid thermal zone selection"; return 1 ;;
+	esac
+	if [ ! -d "$CFG_ZONE" ]; then
+		TEMP_ERR="selected thermal zone not found"
+		return 1
+	fi
+	if ! t=$(read_temp_file "$CFG_ZONE/temp"); then
+		TEMP_ERR="failed to read selected thermal zone"
+		return 1
+	fi
+	TEMP_MC=$t
+	ZONE_USED=$CFG_ZONE
+	ZONE_TYPE=$(cat "$CFG_ZONE/type" 2>/dev/null)
+	return 0
+}
+
+print_zones_json() {
+	local z typ t tjson first=1
+	printf '['
+	for z in "$THERMAL_ROOT"/thermal_zone*; do
+		[ -d "$z" ] || continue
+		typ=$(cat "$z/type" 2>/dev/null)
+		if t=$(read_temp_file "$z/temp"); then
+			tjson=$t
+		else
+			tjson=null
+		fi
+		if [ "$first" = 1 ]; then
+			first=0
+		else
+			printf ','
+		fi
+		printf '{"path":"%s","type":"%s","temp_mc":%s}' \
+			"$(json_escape "$z")" "$(json_escape "$typ")" "$tjson"
+	done
+	printf ']\n'
+}
+
+write_status_file() {
+	local tmp="${STATE_FILE}.tmp.$$" updated ok_json enabled_json invert_json
+	local raw_json temp_json zone_enc used_enc type_enc err_enc
+	local pwm_off_json pwm_enable_json pwm_enable_cur_json
+	updated=$(date +%s 2>/dev/null || echo 0)
+
+	[ "$RES_OK" = 1 ] && ok_json=true || ok_json=false
+	[ "$CFG_ENABLED" = 1 ] && enabled_json=true || enabled_json=false
+	[ "$CFG_INVERT" = 1 ] && invert_json=true || invert_json=false
+	if [ -n "$RES_PWM_RAW" ]; then raw_json=$RES_PWM_RAW; else raw_json=null; fi
+	if [ -n "$RES_TEMP_MC" ]; then temp_json=$RES_TEMP_MC; else temp_json=null; fi
+	if [ -n "$RES_PWM_ENABLE_CUR" ]; then pwm_enable_cur_json=$RES_PWM_ENABLE_CUR; else pwm_enable_cur_json=null; fi
+	pwm_off_json=$CFG_PWM_OFF
+	pwm_enable_json=$CFG_PWM_ENABLE
+	zone_enc=$(json_escape "$CFG_ZONE")
+	used_enc=$(json_escape "$RES_ZONE_USED")
+	type_enc=$(json_escape "$RES_ZONE_TYPE")
+	err_enc=$(json_escape "$RES_ERR")
+	pwm_path_enc=$(json_escape "$PWM_PATH")
+
+	mkdir -p "${STATE_FILE%/*}" 2>/dev/null || true
+	if {
+		printf '{"ok":%s,"enabled":%s,"mode":"%s","state":%s,"state_name":"%s","pwm":%s,"pwm_raw":%s,"pwm_off":%s,"pwm_enable":%s,"pwm_enable_cur":%s,"invert":%s,"zone":"%s","zone_used":"%s","zone_type":"%s","pwm_path":"%s","temp_mc":%s,"error":"%s","updated":%s}\n' \
+			"$ok_json" "$enabled_json" "$CFG_MODE" "$RES_STATE" "$RES_STATE_NAME" \
+			"$RES_PWM" "$raw_json" "$pwm_off_json" "$pwm_enable_json" "$pwm_enable_cur_json" \
+			"$invert_json" "$zone_enc" "$used_enc" \
+			"$type_enc" "$pwm_path_enc" "$temp_json" "$err_enc" "$updated"
+	} > "$tmp" 2>/dev/null; then
+		mv -f "$tmp" "$STATE_FILE" 2>/dev/null || rm -f "$tmp"
+	else
+		rm -f "$tmp"
+	fi
+}
+
+evaluate_once() {
+	load_config
+	find_pwm || true
+	read_temperature || true
+
+	RES_TEMP_MC="$TEMP_MC"
+	RES_ZONE_USED="$ZONE_USED"
+	RES_ZONE_TYPE="$ZONE_TYPE"
+	RES_ERR=""
+	RES_STATE=0
+	RES_STATE_NAME=off
+	RES_PWM=$CFG_PWM_OFF
+	RES_PWM_RAW=""
+	RES_PWM_ENABLE_CUR=""
+
+	if [ "$CFG_ENABLED" != "1" ]; then
+		LAST_AUTO_STATE=-1
+		FAIL_COUNT=0
+		RES_STATE=3
+		RES_STATE_NAME=disabled
+		RES_PWM=255
+	elif [ "$CFG_MODE" = "manual" ]; then
+		LAST_AUTO_STATE=-1
+		FAIL_COUNT=0
+		case "$CFG_MANUAL_LEVEL" in
+			off)
+				RES_STATE=0
+				RES_STATE_NAME=off
+				RES_PWM=$CFG_PWM_OFF
+				;;
+			low)
+				RES_STATE=1
+				RES_STATE_NAME=low
+				RES_PWM=$CFG_PWM_LOW
+				;;
+			medium)
+				RES_STATE=2
+				RES_STATE_NAME=medium
+				RES_PWM=$CFG_PWM_MED
+				;;
+			high)
+				RES_STATE=3
+				RES_STATE_NAME=high
+				RES_PWM=$CFG_PWM_HIGH
+				;;
+		esac
+	else
+		if [ -n "$TEMP_MC" ]; then
+			FAIL_COUNT=0
+			low_mc=$((CFG_TEMP_LOW * 1000))
+			med_mc=$((CFG_TEMP_MED * 1000))
+			high_mc=$((CFG_TEMP_HIGH * 1000))
+			hyst_mc=$((CFG_HYST * 1000))
+
+			if [ "$TEMP_MC" -ge "$high_mc" ]; then
+				rising=3
+			elif [ "$TEMP_MC" -ge "$med_mc" ]; then
+				rising=2
+			elif [ "$TEMP_MC" -ge "$low_mc" ]; then
+				rising=1
+			else
+				rising=0
+			fi
+
+			if [ "$LAST_AUTO_STATE" -lt 0 ] || [ "$rising" -ge "$LAST_AUTO_STATE" ]; then
+				target=$rising
+			else
+				case "$LAST_AUTO_STATE" in
+					1) thr=$low_mc ;;
+					2) thr=$med_mc ;;
+					3) thr=$high_mc ;;
+					*) thr=$low_mc ;;
+				esac
+				if [ "$TEMP_MC" -le $((thr - hyst_mc)) ]; then
+					target=$((LAST_AUTO_STATE - 1))
+				else
+					target=$LAST_AUTO_STATE
+				fi
+			fi
+			LAST_AUTO_STATE=$target
+			RES_STATE=$target
+			case "$target" in
+				0)
+					RES_STATE_NAME=off
+					RES_PWM=$CFG_PWM_OFF
+					;;
+				1)
+					RES_STATE_NAME=low
+					RES_PWM=$CFG_PWM_LOW
+					;;
+				2)
+					RES_STATE_NAME=medium
+					RES_PWM=$CFG_PWM_MED
+					;;
+				3)
+					RES_STATE_NAME=high
+					RES_PWM=$CFG_PWM_HIGH
+					;;
+			esac
+		else
+			FAIL_COUNT=$((FAIL_COUNT + 1))
+			RES_ERR="temperature unavailable: ${TEMP_ERR:-unknown error}"
+			if [ "$LAST_AUTO_STATE" -lt 0 ] || [ "$FAIL_COUNT" -ge 3 ]; then
+				LAST_AUTO_STATE=-1
+				RES_STATE=3
+				RES_STATE_NAME=failsafe
+				RES_PWM=255
+			else
+				RES_STATE=$LAST_AUTO_STATE
+				case "$LAST_AUTO_STATE" in
+					0)
+						RES_STATE_NAME=off
+						RES_PWM=$CFG_PWM_OFF
+						;;
+					1)
+						RES_STATE_NAME=low
+						RES_PWM=$CFG_PWM_LOW
+						;;
+					2)
+						RES_STATE_NAME=medium
+						RES_PWM=$CFG_PWM_MED
+						;;
+					3)
+						RES_STATE_NAME=high
+						RES_PWM=$CFG_PWM_HIGH
+						;;
+				esac
+			fi
+		fi
+	fi
+
+	if [ "$CFG_PWM_OFF" = "0" ] && [ "$CFG_PWM_ENABLE" != "2" ]; then
+		RES_ERR="${RES_ERR:+$RES_ERR; }misconfiguration: pwm_off=0 with pwm_enable=$CFG_PWM_ENABLE switches the PWM channel off and the pin keeps its last level (fan may run at full speed); use pwm_off>=1 or pwm_enable=2"
+	fi
+
+	if [ -z "$PWM_PATH" ]; then
+		RES_ERR="${RES_ERR:+$RES_ERR; }pwmfan hwmon device not found"
+	else
+		if [ -n "$PWM_ENABLE_PATH" ] && [ -w "$PWM_ENABLE_PATH" ]; then
+			en=$(cat "$PWM_ENABLE_PATH" 2>/dev/null)
+			RES_PWM_ENABLE_CUR=$en
+			if [ "$en" != "$CFG_PWM_ENABLE" ]; then
+				if ! write_pwm_value "$PWM_ENABLE_PATH" "$CFG_PWM_ENABLE"; then
+					RES_ERR="${RES_ERR:+$RES_ERR; }failed to set PWM enable mode to $CFG_PWM_ENABLE"
+				fi
+				RES_PWM_ENABLE_CUR=$(cat "$PWM_ENABLE_PATH" 2>/dev/null)
+			fi
+		fi
+
+		raw=$RES_PWM
+		if [ "$CFG_INVERT" = "1" ]; then
+			raw=$((255 - RES_PWM))
+		fi
+		cur=$(cat "$PWM_PATH" 2>/dev/null)
+		if [ "$cur" != "$raw" ]; then
+			if ! write_pwm_value "$PWM_PATH" "$raw"; then
+				RES_ERR="${RES_ERR:+$RES_ERR; }failed to write PWM"
+			fi
+		fi
+		rb=$(cat "$PWM_PATH" 2>/dev/null)
+		case "$rb" in
+			''|*[!0-9]*) RES_PWM_RAW="" ;;
+			*) RES_PWM_RAW=$rb ;;
+		esac
+		if [ -n "$RES_PWM_RAW" ] && [ "$RES_PWM_RAW" != "$raw" ]; then
+			RES_ERR="${RES_ERR:+$RES_ERR; }PWM readback mismatch (wrote $raw, read $RES_PWM_RAW)"
+		fi
+	fi
+
+	if [ -n "$RES_ERR" ]; then
+		RES_OK=0
+	else
+		RES_OK=1
+	fi
+
+	write_status_file
+}
+
+run_cmd() {
+	LAST_AUTO_STATE=-1
+	FAIL_COUNT=0
+	local i last_log=""
+
+	trap 'rm -f "$STATE_FILE" "$STATE_FILE".tmp.*; exit 0' TERM INT
+	while :; do
+		evaluate_once
+		local cur_log="$RES_STATE_NAME|$RES_PWM|$RES_PWM_RAW|$RES_ERR"
+		if [ "$cur_log" != "$last_log" ]; then
+			if command -v logger >/dev/null 2>&1; then
+				logger -t fancontrol "state=$RES_STATE_NAME pwm=$RES_PWM raw=${RES_PWM_RAW:-N/A} temp=${RES_TEMP_MC:-N/A} zone=${RES_ZONE_TYPE:-none}${RES_ERR:+ error=$RES_ERR}" 2>/dev/null || true
+			fi
+			last_log=$cur_log
+		fi
+		i=0
+		while [ "$i" -lt "$CFG_INTERVAL" ]; do
+			sleep 1
+			i=$((i + 1))
+		done
+	done
+}
+
+status_cmd() {
+	if [ -r "$STATE_FILE" ]; then
+		cat "$STATE_FILE"
+	else
+		printf '{"ok":false,"enabled":false,"mode":"unknown","state":0,"state_name":"unknown","pwm":null,"pwm_raw":null,"pwm_off":null,"pwm_enable":null,"pwm_enable_cur":null,"invert":false,"zone":"","zone_used":"","zone_type":"","pwm_path":"","temp_mc":null,"error":"fancontrol daemon is not running","updated":0}\n'
+	fi
+}
+
+raw_cmd() {
+	local val="$1"
+	if ! in_range "$val" 0 255; then
+		echo "Usage: $0 raw <0-255>" >&2
+		return 1
+	fi
+	load_config
+	if ! find_pwm; then
+		echo "pwmfan hwmon device not found" >&2
+		return 1
+	fi
+	if [ "$val" = "0" ]; then
+		echo "note: writing 0 makes pwm-fan switch the PWM channel off; the pin keeps its last level and the fan may run at full speed. Use pwm_off (default 1) to stop it." >&2
+	fi
+	if [ -n "$PWM_ENABLE_PATH" ] && [ -w "$PWM_ENABLE_PATH" ]; then
+		write_pwm_value "$PWM_ENABLE_PATH" "$CFG_PWM_ENABLE" || true
+	fi
+	write_pwm_value "$PWM_PATH" "$val" || return 1
+	printf 'pwm1=%s pwm1_enable=%s\n' "$(cat "$PWM_PATH" 2>/dev/null)" "$(cat "$PWM_ENABLE_PATH" 2>/dev/null)"
+}
+
+case "${1:-status}" in
+	run)
+		run_cmd
+		;;
+	once)
+		LAST_AUTO_STATE=-1
+		FAIL_COUNT=0
+		evaluate_once
+		;;
+	status)
+		status_cmd
+		;;
+	zones)
+		print_zones_json
+		;;
+	raw)
+		raw_cmd "${2:-}"
+		;;
+	*)
+		echo "Usage: $0 {run|once|status|zones|raw <0-255>}" >&2
+		exit 1
+		;;
+esac

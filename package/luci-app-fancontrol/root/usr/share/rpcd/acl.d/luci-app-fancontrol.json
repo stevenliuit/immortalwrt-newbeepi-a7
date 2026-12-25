@@ -1,0 +1,16 @@
+{
+	"luci-app-fancontrol": {
+		"description": "Grant access to LuCI fan control",
+		"read": {
+			"uci": [ "fancontrol" ],
+			"file": {
+				"/usr/sbin/fancontrol status": [ "exec" ],
+				"/usr/sbin/fancontrol zones": [ "exec" ],
+				"/etc/init.d/fancontrol reload": [ "exec" ]
+			}
+		},
+		"write": {
+			"uci": [ "fancontrol" ]
+		}
+	}
+}

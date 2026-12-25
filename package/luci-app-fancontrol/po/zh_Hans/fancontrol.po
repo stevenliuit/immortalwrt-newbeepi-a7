@@ -1,0 +1,254 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Project-Id-Version: luci-app-fancontrol\n"
+"Language: zh_Hans\n"
+"MIME-Version: 1.0\n"
+"Content-Transfer-Encoding: 8bit\n"
+"POT-Creation-Date: 2026-12-24 00:00+0000\n"
+"PO-Revision-Date: 2026-12-24 00:00+0000\n"
+"Last-Translator: NewBeePi\n"
+"Language-Team: Chinese (Simplified)\n"
+
+msgid "N/A"
+msgstr "暂无"
+
+msgid "Off"
+msgstr "关闭"
+
+msgid "Low speed"
+msgstr "低速"
+
+msgid "Medium speed"
+msgstr "中速"
+
+msgid "High speed"
+msgstr "高速"
+
+msgid "Sensor failure - fail-safe full speed"
+msgstr "温度传感器异常 - 保护性全速"
+
+msgid "Temperature control disabled - full speed"
+msgstr "温控已关闭 - 全速运行"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "Running normally"
+msgstr "运行正常"
+
+msgid "Attention required"
+msgstr "需要注意"
+
+msgid "Auto (hottest sensor)"
+msgstr "自动（所有传感器中最高的温度）"
+
+msgid "Status"
+msgstr "运行状态"
+
+msgid "Current temperature"
+msgstr "当前温度"
+
+msgid "Temperature source"
+msgstr "温度来源"
+
+msgid "Control mode"
+msgstr "控制模式"
+
+msgid "Manual fixed speed"
+msgstr "手动固定转速"
+
+msgid "Automatic (temperature tiers)"
+msgstr "自动温控（按温度分档）"
+
+msgid "Current fan state"
+msgstr "当前风扇档位"
+
+msgid "Configured PWM duty"
+msgstr "设定 PWM 占空比"
+
+msgid "PWM value written to hardware"
+msgstr "实际写入硬件的 PWM 值"
+
+msgid "PWM inversion"
+msgstr "PWM 极性反转"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "PWM device"
+msgstr "PWM 控制设备"
+
+msgid "Not found"
+msgstr "未找到"
+
+msgid "Last update"
+msgstr "最后更新时间"
+
+msgid "Refresh status"
+msgstr "刷新状态"
+
+msgid "Thermal zones"
+msgstr "温度传感器列表"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "Zone"
+msgstr "区域"
+
+msgid "Temperature"
+msgstr "温度"
+
+msgid "Fan Control"
+msgstr "风扇控制"
+
+msgid "Automatic multi-speed PWM fan control with temperature thresholds, hysteresis, manual override and sensor fail-safe."
+msgstr "自动多档 PWM 风扇温控：支持温度阈值、回差防抖、手动调速以及传感器故障时的全速保护。"
+
+msgid "Fan Control Settings"
+msgstr "风扇控制设置"
+
+msgid "Enable temperature control"
+msgstr "启用温度控制"
+
+msgid "When disabled, the fan is forced to full speed for safety."
+msgstr "关闭此项时不进行温控，风扇会被强制全速运行以保证散热安全。"
+
+msgid "Manual speed"
+msgstr "手动档位"
+
+msgid "Used only in manual mode. This is also handy to test fan wiring and PWM levels."
+msgstr "仅在手动模式下生效，也可用于测试风扇接线和各档 PWM 效果。"
+
+msgid "Off (uses the off PWM duty)"
+msgstr "关闭（使用停转占空比）"
+
+msgid "Temperature sensor"
+msgstr "温度传感器"
+
+msgid "Select the thermal zone that drives the fan, or use the hottest sensor automatically."
+msgstr "选择用于控制风扇的温度区域，或默认自动取所有传感器中的最高温度。"
+
+msgid "(not found)"
+msgstr "（当前未找到）"
+
+msgid "Low speed start temperature (°C)"
+msgstr "低速启动温度（°C）"
+
+msgid "Below this temperature the fan is off. Thresholds must increase."
+msgstr "低于该温度时风扇停转；三个启动温度必须依次升高。"
+
+msgid "Enter a whole number."
+msgstr "请输入整数。"
+
+msgid "Low temperature threshold must be lower than medium threshold."
+msgstr "低速启动温度必须低于中速启动温度。"
+
+msgid "Medium speed start temperature (°C)"
+msgstr "中速启动温度（°C）"
+
+msgid "Medium temperature threshold must be higher than low threshold."
+msgstr "中速启动温度必须高于低速启动温度。"
+
+msgid "Medium temperature threshold must be lower than high threshold."
+msgstr "中速启动温度必须低于高速启动温度。"
+
+msgid "High speed start temperature (°C)"
+msgstr "高速启动温度（°C）"
+
+msgid "High temperature threshold must be higher than medium threshold."
+msgstr "高速启动温度必须高于中速启动温度。"
+
+msgid "Hysteresis (°C)"
+msgstr "回差温度（°C）"
+
+msgid "When cooling down, the fan steps down one level only after the temperature drops this many degrees below the current tier threshold."
+msgstr "降温时，温度需要比当前档位的启动温度再低这么多度，风扇才会降低一档，用于防止频繁启停和转速抖动。"
+
+msgid "Low speed PWM (0-255)"
+msgstr "低速 PWM（0-255）"
+
+msgid "PWM duty: 255 is 100%. Low must not exceed medium, and medium must not exceed high."
+msgstr "PWM 占空比：255 表示 100%。低速值不能大于中速值，中速值不能大于高速值。"
+
+msgid "Low PWM must not exceed medium PWM."
+msgstr "低速 PWM 不能大于中速 PWM。"
+
+msgid "Medium speed PWM (0-255)"
+msgstr "中速 PWM（0-255）"
+
+msgid "Medium PWM must not be lower than low PWM."
+msgstr "中速 PWM 不能小于低速 PWM。"
+
+msgid "Medium PWM must not exceed high PWM."
+msgstr "中速 PWM 不能大于高速 PWM。"
+
+msgid "High speed PWM (0-255)"
+msgstr "高速 PWM（0-255）"
+
+msgid "High PWM must not be lower than medium PWM."
+msgstr "高速 PWM 不能小于中速 PWM。"
+
+msgid "Invert PWM output"
+msgstr "反转 PWM 输出极性"
+
+msgid "Only enable this if a higher duty makes the fan slower. On NewBeePi A7 leave it disabled and use the off PWM duty plus PWM channel mode 2 instead."
+msgstr "仅当占空比越高风扇越慢时才启用。NewBeePi A7 请保持关闭，改用“停转占空比”并把 PWM 通道模式设为 2。"
+
+msgid "Off state PWM duty"
+msgstr "停转状态 PWM 占空比"
+
+msgid "PWM channel mode (pwm1_enable)"
+msgstr "PWM 通道模式（pwm1_enable）"
+
+msgid "currently"
+msgstr "当前"
+
+msgid "Off state PWM duty (0-255)"
+msgstr "停转状态 PWM 占空比（0-255）"
+
+msgid "Duty written when the fan should stop. Keep this at 1 on NewBeePi A7: writing 0 makes the pwm-fan driver switch the PWM channel off, the RK3576 PWMv4 driver keeps the pin at its last level and the fan then runs at full speed."
+msgstr "风扇需要停转时写入的占空比。NewBeePi A7 请保持为 1：写入 0 会让 pwm-fan 驱动关闭 PWM 通道，而 RK3576 PWMv4 驱动会让引脚保持上一次电平，结果风扇反而全速运转。"
+
+msgid "Off PWM must not exceed low PWM."
+msgstr "停转 PWM 不能大于低速 PWM。"
+
+msgid "Mode 2 keeps the PWM output enabled at all times and is required on NewBeePi A7. Mode 1 lets the driver disable the channel when the duty is 0, which leaves the pin at its last level (fan runs at full speed)."
+msgstr "模式 2 会一直保持 PWM 输出，NewBeePi A7 必须使用该模式。模式 1 允许驱动在占空比为 0 时关闭通道，引脚会保持上一次电平（风扇全速）。"
+
+msgid "2 - keep PWM output enabled (recommended)"
+msgstr "2 - 始终保持 PWM 输出（推荐）"
+
+msgid "1 - allow driver to disable the channel at duty 0"
+msgstr "1 - 允许驱动在占空比 0 时关闭通道"
+
+msgid "0 - PWM hard off"
+msgstr "0 - 完全关闭 PWM"
+
+msgid "3 - disable PWM and regulator"
+msgstr "3 - 关闭 PWM 与供电"
+
+msgid "Write retries"
+msgstr "写入重试次数"
+
+msgid "How often a PWM write is retried before it is reported as an error (1-5)."
+msgstr "PWM 写入失败时重试多少次后才报错（1-5）。"
+
+msgid "Polling interval (seconds)"
+msgstr "检测间隔（秒）"
+
+msgid "How often the temperature is checked (1-60 seconds)."
+msgstr "每隔多少秒读取一次温度并调整风扇（1-60 秒）。"
+
+msgid "Tip: switch to manual mode to test Off/Low/Medium/High levels. The \"Off\" level writes the off PWM duty (default 1) and keeps the PWM channel enabled, because writing 0 on this board makes the fan run at full speed."
+msgstr "提示：可以切换到手动模式，依次测试关闭/低速/中速/高速档位。“关闭”档会写入停转占空比（默认 1）并保持 PWM 通道开启，因为在这块板子上写入 0 反而会让风扇全速运转。"
+
+msgid "If the temperature sensor fails or becomes unreadable, the fan automatically switches to full speed as a fail-safe."
+msgstr "如果温度传感器读取失败，风扇会自动切换到全速运行作为安全保护。"
+
+msgid "Grant access to LuCI fan control"
+msgstr "授予 LuCI 风扇控制页面访问权限"

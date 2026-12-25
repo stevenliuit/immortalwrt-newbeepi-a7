@@ -1,0 +1,21 @@
+#!/bin/sh
+# Use Aurora as the initial default LuCI theme on this board while keeping
+# Maofan installed and selectable. An explicit user choice (for example
+# Maofan, or a theme already selected before a config-preserving upgrade)
+# is left untouched.
+
+. /lib/functions/system.sh
+
+[ "$(board_name)" = "newbee,newbeepi-a7" ] || exit 0
+
+cur="$(uci -q get luci.main.mediaurlbase)"
+case "$cur" in
+""|/luci-static/bootstrap|/luci-static/aurora)
+	uci -q set luci.themes.Aurora=/luci-static/aurora
+	uci -q set luci.themes.Maofan=/luci-static/maofan
+	uci -q set luci.main.mediaurlbase=/luci-static/aurora
+	uci -q commit luci
+	;;
+esac
+
+exit 0

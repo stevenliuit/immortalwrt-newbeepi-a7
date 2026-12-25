@@ -1,0 +1,103 @@
+#!/bin/sh
+# Grow the rootfs partition to use the full eMMC capacity on first boot.
+# The image itself keeps a compact rootfs partition so build and sysupgrade
+# stay fast; this script runs once from /etc/uci-defaults and is removed
+# after it succeeds.
+
+. /lib/functions/system.sh
+
+LOG=/tmp/expand-rootfs.log
+log() {
+	echo "$*" >> "$LOG"
+	logger -t expand-rootfs "$*" 2>/dev/null || true
+}
+
+[ "$(board_name)" = "newbee,newbeepi-a7" ] || exit 0
+
+part="/dev/mmcblk0p2"
+part_sys="/sys/class/block/mmcblk0p2"
+
+if [ ! -b "$part" ] || [ ! -r "$part_sys/size" ]; then
+	log "rootfs partition $part not found"
+	exit 0
+fi
+
+part_link="$(readlink -f "$part_sys")"
+disk_name="$(basename "$(dirname "$part_link")")"
+diskdev="/dev/$disk_name"
+disk_sys="/sys/class/block/$disk_name"
+
+if [ ! -r "$disk_sys/size" ] || [ ! -r "$part_sys/start" ]; then
+	log "cannot determine geometry for $part"
+	exit 1
+fi
+
+disk_sectors="$(cat "$disk_sys/size")"
+part_start="$(cat "$part_sys/start")"
+part_sectors="$(cat "$part_sys/size")"
+avail_sectors=$((disk_sectors - part_start))
+
+if [ "$avail_sectors" -le "$part_sectors" ] || \
+   [ $((avail_sectors - part_sectors)) -lt 2048 ]; then
+	exit 0
+fi
+
+log "expanding $part from $part_sectors to $avail_sectors sectors"
+
+# Keep the start sector and partition type, extend partition 2 to the end
+# of the eMMC.
+if ! printf ', +\n' | sfdisk --force --no-reread -N 2 "$diskdev" >> "$LOG" 2>&1; then
+	log "sfdisk failed"
+	exit 1
+fi
+
+partx -u --nr 2:2 "$diskdev" >> "$LOG" 2>&1 || \
+	partx -u "$diskdev" >> "$LOG" 2>&1 || true
+
+new_sectors="$(cat "$part_sys/size")"
+if [ "$new_sectors" -le "$part_sectors" ]; then
+	log "kernel partition size did not change ($new_sectors sectors)"
+	exit 1
+fi
+log "partition size is now $new_sectors sectors"
+
+root_fstype="$(awk '$2 == "/" { print $3; exit }' /proc/mounts)"
+case "$root_fstype" in
+overlay)
+	overlay_src="$(awk '$2 == "/overlay" { print $1; exit }' /proc/mounts)"
+	overlay_fs="$(awk '$2 == "/overlay" { print $3; exit }' /proc/mounts)"
+	if [ -z "$overlay_src" ]; then
+		log "overlay source not found"
+		exit 1
+	fi
+	case "$overlay_src" in
+	/dev/loop*)
+		losetup -c "$overlay_src" >> "$LOG" 2>&1 || {
+			log "losetup -c $overlay_src failed"
+			exit 1
+		}
+		;;
+	esac
+	if [ "$overlay_fs" != "ext4" ]; then
+		log "unsupported overlay filesystem: $overlay_fs"
+		exit 1
+	fi
+	resize2fs "$overlay_src" >> "$LOG" 2>&1 || {
+		log "resize2fs $overlay_src failed"
+		exit 1
+	}
+	;;
+ext4)
+	resize2fs "$part" >> "$LOG" 2>&1 || {
+		log "resize2fs $part failed"
+		exit 1
+	}
+	;;
+*)
+	log "unsupported root filesystem: $root_fstype"
+	exit 1
+	;;
+esac
+
+log "rootfs grown to $new_sectors sectors"
+exit 0
